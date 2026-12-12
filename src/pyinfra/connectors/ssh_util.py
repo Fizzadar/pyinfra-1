@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import glob
+import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
 from getpass import getpass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
 
 from asyncssh import (
     KeyEncryptionError,
@@ -26,6 +31,78 @@ KeyWithCertificate = tuple[SSHKey, SSHCertificate | None]
 def raise_connect_error(host: Host, message, data):
     message = f"{message} ({data})"
     raise ConnectError(message)
+
+
+def _parse_include(line: str) -> list[str] | None:
+    parsed = shlex.shlex(line, posix=True)
+    parsed.whitespace_split = True
+    parsed.escape = ""
+    args = list(parsed)
+    if len(args) < 2 or args[0].lower() != "include":
+        return None
+    return args[1:]
+
+
+def _expand_ssh_config_file(path: Path, parents: tuple[Path, ...] = ()) -> tuple[list[str], bool]:
+    resolved_path = path.resolve()
+    if resolved_path in parents:
+        raise ConnectError(f"Include loop detected in ssh config file: {path}")
+
+    lines: list[str] = []
+    expanded = False
+    with path.open(encoding="utf-8") as config_file:
+        for line in config_file:
+            patterns = _parse_include(line)
+            if patterns is None:
+                lines.append(line)
+                continue
+
+            expanded = True
+            for pattern in patterns:
+                include_path = Path(pattern).expanduser()
+                if not include_path.is_absolute():
+                    include_path = path.parent / include_path
+
+                for filename in sorted(glob.iglob(str(include_path))):
+                    included_path = Path(filename)
+                    if included_path.is_file():
+                        included_lines, _ = _expand_ssh_config_file(
+                            included_path,
+                            (*parents, resolved_path),
+                        )
+                        lines.extend(included_lines)
+
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    return lines, expanded
+
+
+@contextmanager
+def expand_ssh_config(config_paths: Any) -> Iterator[Any]:
+    """Expand Include directives while AsyncSSH loads the temporary config files."""
+
+    if not isinstance(config_paths, list) or not config_paths:
+        yield config_paths
+        return
+
+    with TemporaryDirectory(prefix="pyinfra-ssh-config-") as temp_dir:
+        expanded_paths = []
+        for index, config_path in enumerate(config_paths):
+            path = Path(config_path).expanduser()
+            if not path.is_file():
+                expanded_paths.append(config_path)
+                continue
+
+            lines, expanded = _expand_ssh_config_file(path)
+            if not expanded:
+                expanded_paths.append(config_path)
+                continue
+
+            expanded_path = Path(temp_dir) / f"config-{index}"
+            expanded_path.write_text("".join(lines), encoding="utf-8")
+            expanded_paths.append(str(expanded_path))
+
+        yield expanded_paths
 
 
 def _needs_passphrase(e: KeyImportError) -> bool:

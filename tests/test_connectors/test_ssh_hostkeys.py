@@ -36,7 +36,9 @@ class TestHostKeyPolicy(TestCase):
         assert resolve_known_hosts_files(None) is None
         assert resolve_known_hosts_files([]) == [default]
         assert resolve_known_hosts_files(()) == [default]
-        assert resolve_known_hosts_files(b"") == [default]
+        assert resolve_known_hosts_files(b"") == []
+        assert resolve_known_hosts_files(object()) == []
+        assert resolve_known_hosts_files([object()]) == []
         assert resolve_known_hosts_files("~/.ssh/other") == [str(Path("~/.ssh/other").expanduser())]
         assert resolve_known_hosts_files(["/a", "/b"]) == [
             str(Path("/a").expanduser()),
@@ -90,6 +92,16 @@ class TestPyinfraSSHClient(TestCase):
                 )
 
         assert self.known_host_keys() == [key]
+
+    def test_changed_key_is_rejected_with_in_memory_known_hosts(self):
+        key = make_public_key()
+        public_key = key.export_public_key("openssh").decode().strip()
+        known_hosts = f"somehost {public_key}".encode()
+        client = PyinfraSSHClient("accept-new", [], known_hosts)
+
+        assert (
+            client.validate_host_public_key("somehost", "1.2.3.4", 22, make_public_key()) is False
+        )
 
     def test_strict_rejects_unknown_key(self):
         client = self.make_client("yes")

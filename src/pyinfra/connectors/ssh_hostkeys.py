@@ -31,9 +31,9 @@ def get_host_key_policy(policy: str | None) -> str:
 
 def resolve_known_hosts_files(known_hosts: Any) -> list[str] | None:
     """
-    Turn asyncssh's resolved ``known_hosts`` option (explicit files, files from
-    the SSH config, or nothing) into a list of expanded file paths. ``None``
-    means host key checking is disabled entirely (``UserKnownHostsFile none``).
+    Turn asyncssh's resolved ``known_hosts`` option into expanded file paths.
+    ``None`` means host key checking is disabled. An empty list means a custom
+    non-file source, which cannot be updated with newly accepted host keys.
     """
 
     if known_hosts is None:
@@ -42,13 +42,15 @@ def resolve_known_hosts_files(known_hosts: Any) -> list[str] | None:
     if isinstance(known_hosts, str):
         known_hosts = [known_hosts]
 
-    paths = (
-        [str(Path(path).expanduser()) for path in known_hosts if isinstance(path, str)]
-        if isinstance(known_hosts, (list, tuple))
-        else []
-    )
+    if not isinstance(known_hosts, (list, tuple)):
+        return []
 
-    return paths or [str(Path(DEFAULT_KNOWN_HOSTS_FILE).expanduser())]
+    if known_hosts and not all(isinstance(path, str) for path in known_hosts):
+        return []
+
+    return [str(Path(path).expanduser()) for path in known_hosts] or [
+        str(Path(DEFAULT_KNOWN_HOSTS_FILE).expanduser())
+    ]
 
 
 def _host_pattern(host: str, port: int | None) -> str:
@@ -71,19 +73,22 @@ class PyinfraSSHClient(SSHClient):
     found in the known hosts files, so this is where the policy applies.
     """
 
-    def __init__(self, policy: str, known_hosts_files: list[str]):
+    def __init__(self, policy: str, known_hosts_files: list[str], known_hosts: Any = None):
         self.policy = policy
         self.known_hosts_files = known_hosts_files
+        self.known_hosts = known_hosts
 
     def _existing_host_keys(self, host: str, addr: str, port: int) -> list[SSHKey]:
-        existing_files = [path for path in self.known_hosts_files if Path(path).is_file()]
-        if not existing_files:
-            return []
+        known_hosts = self.known_hosts
+        if known_hosts is None:
+            known_hosts = [path for path in self.known_hosts_files if Path(path).is_file()]
+            if not known_hosts:
+                return []
 
         try:
-            return list(match_known_hosts(existing_files, host, addr, port)[0])
+            return list(match_known_hosts(known_hosts, host, addr, port)[0])
         except Exception as e:
-            logger.warning("Failed to load host keys from %s: %s", existing_files, e)
+            logger.warning("Failed to load host keys: %s", e)
             return []
 
     def _save_host_key(self, host: str, port: int, key: SSHKey) -> None:

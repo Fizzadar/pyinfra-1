@@ -118,6 +118,40 @@ class TestSSHConnector(AsyncPatchSSHTestCase):
 
             assert self.fake_ssh.connect_calls[0]["known_hosts"] == [str(known_hosts)]
 
+    async def test_connect_custom_known_hosts(self):
+        key = asyncssh.generate_private_key("ssh-ed25519").convert_to_public()
+        public_key = key.export_public_key("openssh").decode().strip()
+        known_hosts_data = f"somehost {public_key}".encode()
+        loaded_known_hosts = asyncssh.import_known_hosts(known_hosts_data.decode())
+        matcher = mock.Mock()
+
+        for known_hosts in (known_hosts_data, loaded_known_hosts, matcher):
+            with self.subTest(known_hosts=known_hosts):
+                await self.connect_host({"ssh_connect_kwargs": {"known_hosts": known_hosts}})
+
+                kwargs = self.fake_ssh.connect_calls[-1]
+                assert kwargs["known_hosts"] is known_hosts
+                client = kwargs["client_factory"]()
+                assert client.known_hosts is known_hosts
+                assert client.known_hosts_files == []
+
+    async def test_connect_custom_client_factory(self):
+        client_factory = mock.Mock()
+        known_hosts = b"pinned known hosts data"
+
+        await self.connect_host(
+            {
+                "ssh_connect_kwargs": {
+                    "known_hosts": known_hosts,
+                    "client_factory": client_factory,
+                },
+            },
+        )
+
+        kwargs = self.fake_ssh.connect_calls[0]
+        assert kwargs["known_hosts"] is known_hosts
+        assert kwargs["client_factory"] is client_factory
+
     async def test_connect_ssh_config_file(self):
         with TemporaryDirectory() as temp_dir:
             config_file = Path(temp_dir) / "config"
@@ -693,7 +727,7 @@ class TestSSHConnector(AsyncPatchSSHTestCase):
 
         assert status is True
         assert connection.sftp.opened == [("not-a-file", "rb")]
-        fake_open.assert_called_with("not-another-file", "wb")
+        fake_open.assert_called_with("not-another-file", "wb", -1, None)
         fake_open().write.assert_called_with(b"test!")
 
     async def test_get_file_failure_leaves_local_file_alone(self):

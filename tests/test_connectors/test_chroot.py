@@ -1,6 +1,8 @@
 import asyncio
 import shlex
 from asyncio.subprocess import PIPE
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import mock_open, patch
 
@@ -176,3 +178,34 @@ class TestChrootConnector(TestCase):
 
         with self.assertRaises(IOError):
             host.get_file("not-a-file", "not-another-file", print_output=True)
+
+
+class TestChrootConnectorGetFileFailure(TestCase):
+    def setUp(self):
+        self.fake_subprocess = FakeSubprocess()
+        self.fake_popen_patch = patch(
+            "pyinfra.connectors.util.asyncio.create_subprocess_shell",
+            self.fake_subprocess.mock,
+        )
+        self.fake_popen_patch.start()
+
+    def tearDown(self):
+        self.fake_popen_patch.stop()
+
+    @patch("pyinfra.connectors.chroot.local.shell", fake_chroot_shell)
+    def test_get_file_failure_leaves_local_file_alone(self):
+        inventory = make_inventory(hosts=("@chroot/not-a-chroot",))
+        State(inventory, Config())
+        host = inventory.get_host("@chroot/not-a-chroot")
+        host.connect()
+
+        self.fake_subprocess.returncode = 1
+
+        with TemporaryDirectory() as temp_dir:
+            local_file = Path(temp_dir) / "existing-file"
+            local_file.write_bytes(b"do not truncate me")
+
+            with self.assertRaises(IOError):
+                host.get_file("not-a-file", str(local_file))
+
+            assert local_file.read_bytes() == b"do not truncate me"

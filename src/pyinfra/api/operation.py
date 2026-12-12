@@ -241,7 +241,10 @@ async def add_op(state: State, op_func, *args, **kwargs):
 P = ParamSpec("P")
 
 
-OperationFunction = Callable[P, Generator | AsyncGenerator]
+OperationFunction = Callable[
+    P,
+    Generator[PyinfraCommand | str, None, None] | AsyncGenerator[PyinfraCommand | str, None],
+]
 
 
 def operation(

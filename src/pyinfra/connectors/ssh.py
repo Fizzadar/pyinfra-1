@@ -21,7 +21,7 @@ from pyinfra.api.util import get_file_io
 
 from .base import BaseConnector, DataMeta
 from .ssh_hostkeys import PyinfraSSHClient, get_host_key_policy, resolve_known_hosts_files
-from .ssh_util import get_private_key, raise_connect_error
+from .ssh_util import expand_ssh_config, get_private_key, raise_connect_error
 from .util import (
     CommandOutput,
     execute_command_with_sudo_retry,
@@ -290,33 +290,44 @@ class SSHConnector(BaseConnector):
         return None
 
     def _make_host_key_options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        # Resolve the known hosts files exactly as asyncssh would (explicit, from
-        # the SSH config, or the default) so the policy can read & append to them.
+        if kwargs.get("client_factory") is not None:
+            return {}
+
+        # Resolve file paths exactly as asyncssh would so the policy can append new keys.
         resolved_options = asyncssh.SSHClientConnectionOptions(**kwargs)
-        known_hosts_files = resolve_known_hosts_files(resolved_options.known_hosts)
+        known_hosts = resolved_options.known_hosts
+        known_hosts_files = resolve_known_hosts_files(known_hosts)
 
         if known_hosts_files is None:
             return {"known_hosts": None}
 
         policy = get_host_key_policy(self.data["ssh_strict_host_key_checking"])
-        existing_files = [path for path in known_hosts_files if os.path.isfile(path)]
+        if known_hosts_files:
+            existing_files = [path for path in known_hosts_files if os.path.isfile(path)]
+            known_hosts = existing_files or b""
 
         return {
-            "known_hosts": existing_files or b"",
-            "client_factory": lambda: PyinfraSSHClient(policy, known_hosts_files),
+            "known_hosts": known_hosts,
+            "client_factory": lambda: PyinfraSSHClient(
+                policy,
+                known_hosts_files,
+                None if known_hosts_files else known_hosts,
+            ),
         }
 
     async def _connect_async(self) -> None:
         kwargs = self.make_connect_kwargs()
-        kwargs.update(self._make_host_key_options(kwargs))
+        with expand_ssh_config(kwargs["config"]) as config:
+            kwargs["config"] = config
+            kwargs.update(self._make_host_key_options(kwargs))
 
-        logger.debug(
-            "Connecting to: %s (%r)",
-            kwargs["host"],
-            {key: value for key, value in kwargs.items() if key != "password"},
-        )
+            logger.debug(
+                "Connecting to: %s (%r)",
+                kwargs["host"],
+                {key: value for key, value in kwargs.items() if key != "password"},
+            )
 
-        self.client = await asyncssh.connect(**kwargs)
+            self.client = await asyncssh.connect(**kwargs)
 
     @override
     def connect(self) -> None:
